@@ -1,4 +1,4 @@
-name: Build COFFEE APK (do zip)
+name: Build COFFEE APK (MB Loader original + Coffee)
 on: [workflow_dispatch, push]
 jobs:
   build:
@@ -13,21 +13,22 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - name: Ferramentas
         run: |
-          pip install pillow
-          curl -sL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar
+          curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar
+          curl -fsSL -o apkeditor.jar https://github.com/REAndroid/APKEditor/releases/download/V1.4.5/APKEditor-1.4.5.jar
           echo "BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)" >> $GITHUB_ENV
           echo "AJ=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar" >> $GITHUB_ENV
       - name: libcoffee.so (arm64) com o NDK
         run: |
           CC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++
           $CC -shared -fPIC -O2 -std=c++17 -o libcoffee.so native/libcoffee.cpp -llog -lGLESv3 -lEGL -static-libstdc++ -Wl,-z,max-page-size=16384
+          ls -la libcoffee.so
       - name: CPM (codigo aberto, versao 0.6.27) -> classes Java 8
         run: |
           git clone -q https://github.com/tom5454/CustomPlayerModels cpm
           git -C cpm checkout -q 129b76f
-          curl -sL -o guava.jar https://repo1.maven.org/maven2/com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre.jar
-          curl -sL -o failureaccess.jar https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar
-          curl -sL -o gson.jar https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
+          curl -fsSL -o guava.jar https://repo1.maven.org/maven2/com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre.jar
+          curl -fsSL -o failureaccess.jar https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar
+          curl -fsSL -o gson.jar https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
           cd cpm/CustomPlayerModels/src/shared/java
           grep -rlE 'net\.minecraft|brigadier|io\.netty|authlib|blaze3d|javax\.swing' . > /tmp/excl.txt || true
           find . -name '*.java' | grep -vxFf /tmp/excl.txt > /tmp/srcs.txt
@@ -42,20 +43,21 @@ jobs:
           mkdir dexout
           $BT/d8 --lib $AJ --min-api 26 --output dexout $(find cls cpmcls -name '*.class') guava.jar failureaccess.jar gson.jar
           ls -la dexout
-      - name: Patch do APK
+      - name: Juntar os splits do MB Loader num APK so
         run: |
-          java -jar apktool.jar d -s -f base/base.apk -o dec
-          python3 tools/patch_apk.py dec
-          n=$(ls dec/classes*.dex | wc -l)
-          i=$((n+1)); for f in dexout/*.dex; do cp $f dec/classes$i.dex; i=$((i+1)); done
-          cp libcoffee.so dec/lib/arm64-v8a/libcoffee.so
-          mkdir -p dec/assets && cp assets/gist_sonic.txt dec/assets/
+          java -jar apkeditor.jar m -i base/bundle -o merged.apk
+          ls -la merged.apk
+      - name: Patch do APK (so adiciona o Coffee)
+        run: |
+          java -jar apktool.jar d -s -f merged.apk -o dec
+          python3 tools/patch_mbloader.py dec dexout libcoffee.so
           java -jar apktool.jar b dec -o unsigned.apk
           # recursos do CPM (texturas padrao etc.) na raiz do apk, onde o Java os encontra
           (cd cpm/CustomPlayerModels/src/shared/resources && zip -qr $GITHUB_WORKSPACE/unsigned.apk assets com icon.png)
           $BT/zipalign -f -p 4 unsigned.apk aligned.apk
-          keytool -genkeypair -keystore k.jks -storepass coffee123 -keypass coffee123 -alias c -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=COFFEE"
-          $BT/apksigner sign --ks k.jks --ks-pass pass:coffee123 --out COFFEE.apk aligned.apk
+          $BT/apksigner sign --ks tools/coffee.jks --ks-pass pass:coffee123 --out COFFEE.apk aligned.apk
+          $BT/apksigner verify COFFEE.apk
+          ls -la COFFEE.apk
       - uses: actions/upload-artifact@v4
         with:
           name: COFFEE-apk
