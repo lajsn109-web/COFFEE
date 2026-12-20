@@ -1,0 +1,64 @@
+name: Build COFFEE APK (do zip)
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Abrir o zip
+        run: |
+          unzip -q coffee-android.zip
+          cp -r coffee-android/. .
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Ferramentas
+        run: |
+          pip install pillow
+          curl -sL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar
+          echo "BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)" >> $GITHUB_ENV
+          echo "AJ=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar" >> $GITHUB_ENV
+      - name: libcoffee.so (arm64) com o NDK
+        run: |
+          CC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++
+          $CC -shared -fPIC -O2 -std=c++17 -o libcoffee.so native/libcoffee.cpp -llog -lGLESv3 -lEGL -static-libstdc++ -Wl,-z,max-page-size=16384
+      - name: CPM (codigo aberto, versao 0.6.27) -> classes Java 8
+        run: |
+          git clone -q https://github.com/tom5454/CustomPlayerModels cpm
+          git -C cpm checkout -q 129b76f
+          curl -sL -o guava.jar https://repo1.maven.org/maven2/com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre.jar
+          curl -sL -o failureaccess.jar https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar
+          curl -sL -o gson.jar https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
+          cd cpm/CustomPlayerModels/src/shared/java
+          grep -rlE 'net\.minecraft|brigadier|io\.netty|authlib|blaze3d|javax\.swing' . > /tmp/excl.txt || true
+          find . -name '*.java' | grep -vxFf /tmp/excl.txt > /tmp/srcs.txt
+          mkdir -p $GITHUB_WORKSPACE/cpmcls
+          javac -nowarn --release 8 -cp $GITHUB_WORKSPACE/guava.jar:$GITHUB_WORKSPACE/gson.jar -d $GITHUB_WORKSPACE/cpmcls @/tmp/srcs.txt
+      - name: Java do Coffee -> classes
+        run: |
+          mkdir cls
+          javac -nowarn --release 8 -cp $AJ:cpmcls:guava.jar:gson.jar -d cls java/com/coffee/loader/*.java
+      - name: Tudo -> dex
+        run: |
+          mkdir dexout
+          $BT/d8 --lib $AJ --min-api 26 --output dexout $(find cls cpmcls -name '*.class') guava.jar failureaccess.jar gson.jar
+          ls -la dexout
+      - name: Patch do APK
+        run: |
+          java -jar apktool.jar d -s -f base/base.apk -o dec
+          python3 tools/patch_apk.py dec
+          n=$(ls dec/classes*.dex | wc -l)
+          i=$((n+1)); for f in dexout/*.dex; do cp $f dec/classes$i.dex; i=$((i+1)); done
+          cp libcoffee.so dec/lib/arm64-v8a/libcoffee.so
+          mkdir -p dec/assets && cp assets/gist_sonic.txt dec/assets/
+          java -jar apktool.jar b dec -o unsigned.apk
+          # recursos do CPM (texturas padrao etc.) na raiz do apk, onde o Java os encontra
+          (cd cpm/CustomPlayerModels/src/shared/resources && zip -qr $GITHUB_WORKSPACE/unsigned.apk assets com icon.png)
+          $BT/zipalign -f -p 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore k.jks -storepass coffee123 -keypass coffee123 -alias c -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=COFFEE"
+          $BT/apksigner sign --ks k.jks --ks-pass pass:coffee123 --out COFFEE.apk aligned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: COFFEE-apk
+          path: |
+            COFFEE.apk
+            libcoffee.so
